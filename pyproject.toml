@@ -1,0 +1,22 @@
+[project]
+name = "chatmux-adapter-telegram"
+version = "0.1.0"
+description = "Telegram adapter for chatmux — MTProto user session via Telethon"
+requires-python = ">=3.11"
+dependencies = [
+    "telethon>=1.37",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+pythonpath = ["."]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"

@@ -1,0 +1,229 @@
+import asyncio
+import pytest
+from unittest.mock import AsyncMock, MagicMock, patch
+from handlers import handle_get_contacts, handle_get_chats, handle_get_message_boxes, handle_backfill, handle_send_message
+
+
+def make_user(id, first_name, last_name=None):
+    user = MagicMock()
+    user.id = id
+    user.first_name = first_name
+    user.last_name = last_name or ""
+    return user
+
+
+def make_dialog(id, name, entity_type="user", megagroup=False):
+    dialog = MagicMock()
+    dialog.id = id
+    dialog.name = name
+
+    entity = MagicMock()
+    entity.id = id
+    entity.megagroup = megagroup
+
+    if entity_type == "user":
+        entity.__class__.__name__ = "User"
+        from telethon.tl.types import User
+        entity.__class__ = User
+    elif entity_type == "chat":
+        entity.__class__.__name__ = "Chat"
+        from telethon.tl.types import Chat
+        entity.__class__ = Chat
+    elif entity_type == "channel":
+        entity.__class__.__name__ = "Channel"
+        from telethon.tl.types import Channel
+        entity.__class__ = Channel
+
+    dialog.entity = entity
+    dialog.date = MagicMock()
+    dialog.date.timestamp = MagicMock(return_value=1700000000)
+    return dialog
+
+
+class TestGetContacts:
+    async def test_returns_contacts_in_protocol_format(self):
+        client = MagicMock()
+        contacts_result = MagicMock()
+        contacts_result.users = [
+            make_user(111, "Alice", "Wang"),
+            make_user(222, "Bob"),
+        ]
+        client.get_contacts = AsyncMock(return_value=contacts_result)
+
+        result = await handle_get_contacts(client)
+
+        assert len(result["contacts"]) == 2
+        assert result["contacts"][0]["platform_id"] == "111"
+        assert result["contacts"][0]["display_name"] == "Alice Wang"
+        assert result["contacts"][1]["platform_id"] == "222"
+        assert result["contacts"][1]["display_name"] == "Bob"
+
+    async def test_empty_contacts(self):
+        client = MagicMock()
+        contacts_result = MagicMock()
+        contacts_result.users = []
+        client.get_contacts = AsyncMock(return_value=contacts_result)
+
+        result = await handle_get_contacts(client)
+        assert result["contacts"] == []
+
+
+class TestGetChats:
+    async def test_maps_dialog_types_correctly(self):
+        client = MagicMock()
+        client.get_dialogs = AsyncMock(return_value=[
+            make_dialog(100, "Alice", "user"),
+            make_dialog(200, "Work Group", "chat"),
+            make_dialog(300, "Supergroup", "channel", megagroup=True),
+        ])
+
+        result = await handle_get_chats(client)
+
+        assert len(result["chats"]) == 3
+        assert result["chats"][0]["type"] == "direct"
+        assert result["chats"][0]["platform_id"] == "100"
+        assert result["chats"][1]["type"] == "group"
+        assert result["chats"][2]["type"] == "group"
+
+    async def test_skips_broadcast_channel(self):
+        client = MagicMock()
+        client.get_dialogs = AsyncMock(return_value=[
+            make_dialog(100, "Alice", "user"),
+            make_dialog(400, "News Channel", "channel", megagroup=False),
+        ])
+
+        result = await handle_get_chats(client)
+
+        assert len(result["chats"]) == 1
+        assert result["chats"][0]["platform_id"] == "100"
+
+
+class TestGetMessageBoxes:
+    async def test_returns_same_as_get_chats_with_timestamp(self):
+        client = MagicMock()
+        client.get_dialogs = AsyncMock(return_value=[
+            make_dialog(100, "Alice", "user"),
+        ])
+
+        result = await handle_get_message_boxes(client)
+
+        assert len(result) == 1
+        assert result[0]["id"] == "100"
+        assert "lastDeliveredTime" in result[0]
+
+
+class TestBackfill:
+    async def test_converts_messages_to_events(self):
+        client = MagicMock()
+
+        msg = MagicMock()
+        msg.id = 42
+        msg.text = "Hello world"
+        msg.date.timestamp.return_value = 1700000000
+        msg.sender_id = 111
+        msg.chat_id = 100
+        msg.photo = None
+        msg.video = None
+        msg.sticker = None
+        msg.document = None
+        msg.action = None
+
+        sender = MagicMock()
+        sender.first_name = "Alice"
+        sender.last_name = ""
+        msg.get_sender = AsyncMock(return_value=sender)
+
+        chat_entity = MagicMock()
+        from telethon.tl.types import User
+        chat_entity.__class__ = User
+
+        client.get_messages = AsyncMock(return_value=[msg])
+        client.get_entity = AsyncMock(return_value=chat_entity)
+
+        result = await handle_backfill(client, {"chat_id": "100", "before_timestamp": 1700000001000, "count": 50})
+
+        assert len(result["events"]) == 1
+        evt = result["events"][0]
+        assert evt["platform_message_id"] == "42"
+        assert evt["content"]["type"] == "text"
+        assert evt["content"]["text"] == "Hello world"
+        assert evt["sender"]["platform_id"] == "111"
+        assert evt["timestamp"] == 1700000000000
+
+    async def test_returns_has_more(self):
+        client = MagicMock()
+
+        msgs = []
+        for i in range(50):
+            msg = MagicMock()
+            msg.id = i
+            msg.text = f"msg {i}"
+            msg.date.timestamp.return_value = 1700000000 - i
+            msg.sender_id = 111
+            msg.chat_id = 100
+            msg.photo = None
+            msg.video = None
+            msg.sticker = None
+            msg.document = None
+            msg.action = None
+            sender = MagicMock()
+            sender.first_name = "Alice"
+            sender.last_name = ""
+            msg.get_sender = AsyncMock(return_value=sender)
+            msgs.append(msg)
+
+        chat_entity = MagicMock()
+        from telethon.tl.types import User
+        chat_entity.__class__ = User
+
+        client.get_messages = AsyncMock(return_value=msgs)
+        client.get_entity = AsyncMock(return_value=chat_entity)
+
+        result = await handle_backfill(client, {"chat_id": "100", "before_timestamp": 1700000001000, "count": 50})
+
+        assert result["has_more"] is True
+
+
+class TestSendMessage:
+    async def test_sends_and_returns_result(self):
+        client = MagicMock()
+        sent = MagicMock()
+        sent.id = 99
+        sent.date.timestamp.return_value = 1700000000
+        client.send_message = AsyncMock(return_value=sent)
+
+        result = await handle_send_message(client, {
+            "chat_id": "telegram:12345",
+            "content": {"type": "text", "text": "hello"},
+        })
+
+        assert result["message_id"] == "99"
+        assert result["timestamp"] == 1700000000000
+        client.send_message.assert_called_once_with(12345, "hello")
+
+    async def test_strips_platform_prefix(self):
+        client = MagicMock()
+        sent = MagicMock()
+        sent.id = 1
+        sent.date.timestamp.return_value = 1700000000
+        client.send_message = AsyncMock(return_value=sent)
+
+        await handle_send_message(client, {
+            "chat_id": "telegram:67890",
+            "content": {"type": "text", "text": "test"},
+        })
+
+        client.send_message.assert_called_once_with(67890, "test")
+
+    async def test_entity_not_found(self):
+        client = MagicMock()
+        client.send_message = AsyncMock(side_effect=ValueError("Could not find the input entity"))
+
+        try:
+            await handle_send_message(client, {
+                "chat_id": "telegram:99999",
+                "content": {"type": "text", "text": "test"},
+            })
+            assert False, "Should have raised"
+        except Exception as e:
+            assert "not found" in str(e).lower() or "entity" in str(e).lower()

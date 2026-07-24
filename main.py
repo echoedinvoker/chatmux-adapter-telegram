@@ -1,0 +1,98 @@
+"""chatmux Telegram adapter — MTProto user session via Telethon."""
+
+import asyncio
+import sys
+
+from responder import Responder
+from auth import create_client, interactive_auth
+from handlers import handle_get_contacts, handle_get_chats, handle_get_message_boxes, handle_backfill, handle_send_message
+
+
+async def run_adapter():
+    loop = asyncio.get_event_loop()
+    reader = asyncio.StreamReader()
+    protocol = asyncio.StreamReaderProtocol(reader)
+    await loop.connect_read_pipe(lambda: protocol, sys.stdin)
+
+    responder = Responder(reader)
+    client = None
+    data_dir = None
+
+    async def handle_initialize(params):
+        nonlocal client, data_dir
+        data_dir = params.get("data_dir", "")
+
+        async def connect_background():
+            nonlocal client
+            try:
+                client = create_client(data_dir)
+                await client.connect()
+                if not await client.is_user_authorized():
+                    responder.notify("error", {
+                        "severity": "fatal",
+                        "message": "Not authorized. Run 'python main.py --auth' first.",
+                    })
+                    return
+                me = await client.get_me()
+                print(f"[telegram] connected as {me.first_name} (id={me.id})", file=sys.stderr)
+                responder.notify("status", {"state": "connected"})
+
+                from events import register_event_handlers
+                register_event_handlers(client, responder)
+            except Exception as e:
+                print(f"[telegram] connection failed: {e}", file=sys.stderr)
+                responder.notify("error", {"severity": "fatal", "message": str(e)})
+
+        asyncio.create_task(connect_background())
+
+        return {
+            "platform": "telegram",
+            "supported_events": ["message", "unsend"],
+            "can_send": True,
+            "can_backfill": True,
+            "platform_rate_limits": {
+                "send": {"max": 20, "window_seconds": 60},
+            },
+        }
+
+    async def handle_shutdown(params):
+        if client and client.is_connected():
+            await client.disconnect()
+        return {}
+
+    async def handle_contacts(params):
+        return await handle_get_contacts(client)
+
+    async def handle_chats(params):
+        return await handle_get_chats(client)
+
+    async def handle_message_boxes(params):
+        return await handle_get_message_boxes(client)
+
+    async def handle_backfill_req(params):
+        return await handle_backfill(client, params)
+
+    responder.on_request("initialize", handle_initialize)
+    responder.on_request("shutdown", handle_shutdown)
+    responder.on_request("get_contacts", handle_contacts)
+    responder.on_request("get_chats", handle_chats)
+    responder.on_request("get_message_boxes", handle_message_boxes)
+    responder.on_request("backfill", handle_backfill_req)
+
+    async def handle_send(params):
+        return await handle_send_message(client, params)
+
+    responder.on_request("send_message", handle_send)
+
+    await responder.run()
+
+
+def main():
+    if "--auth" in sys.argv:
+        asyncio.run(interactive_auth())
+    else:
+        asyncio.run(run_adapter())
+
+
+if __name__ == "__main__":
+    main()
