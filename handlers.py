@@ -58,10 +58,7 @@ async def handle_get_message_boxes(client):
 
 
 async def handle_send_message(client, params):
-    chat_id_raw = params["chat_id"]
-    if ":" in chat_id_raw:
-        chat_id_raw = chat_id_raw.split(":", 1)[1]
-    chat_id = int(chat_id_raw)
+    chat_id = int(params["chat_id"])
     text = params["content"]["text"]
 
     sent = await client.send_message(chat_id, text)

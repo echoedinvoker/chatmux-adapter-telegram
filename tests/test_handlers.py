@@ -193,7 +193,7 @@ class TestSendMessage:
         client.send_message = AsyncMock(return_value=sent)
 
         result = await handle_send_message(client, {
-            "chat_id": "telegram:12345",
+            "chat_id": "12345",
             "content": {"type": "text", "text": "hello"},
         })
 
@@ -201,7 +201,7 @@ class TestSendMessage:
         assert result["timestamp"] == 1700000000000
         client.send_message.assert_called_once_with(12345, "hello")
 
-    async def test_strips_platform_prefix(self):
+    async def test_raw_platform_id(self):
         client = MagicMock()
         sent = MagicMock()
         sent.id = 1
@@ -209,7 +209,7 @@ class TestSendMessage:
         client.send_message = AsyncMock(return_value=sent)
 
         await handle_send_message(client, {
-            "chat_id": "telegram:67890",
+            "chat_id": "67890",
             "content": {"type": "text", "text": "test"},
         })
 
@@ -221,7 +221,7 @@ class TestSendMessage:
 
         try:
             await handle_send_message(client, {
-                "chat_id": "telegram:99999",
+                "chat_id": "99999",
                 "content": {"type": "text", "text": "test"},
             })
             assert False, "Should have raised"
