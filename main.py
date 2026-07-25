@@ -5,7 +5,7 @@ import sys
 
 from responder import Responder
 from auth import create_client, interactive_auth
-from handlers import handle_get_contacts, handle_get_chats, handle_backfill, handle_send_message
+from handlers import handle_get_contacts, handle_get_chats, handle_backfill, handle_send_message, handle_get_self
 
 
 async def run_adapter():
@@ -79,6 +79,11 @@ async def run_adapter():
         return await handle_send_message(client, params)
 
     responder.on_request("send_message", handle_send)
+
+    async def handle_self(params):
+        return await handle_get_self(client)
+
+    responder.on_request("get_self", handle_self)
 
     await responder.run()
 

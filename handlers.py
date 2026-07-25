@@ -59,6 +59,14 @@ async def handle_send_message(client, params):
     }
 
 
+async def handle_get_self(client):
+    me = await client.get_me()
+    parts = [me.first_name or ""]
+    if me.last_name:
+        parts.append(me.last_name)
+    return {"platform_id": str(me.id), "display_name": " ".join(parts).strip()}
+
+
 async def handle_backfill(client, params):
     chat_id = int(params["chat_id"])
     before_timestamp = params.get("before_timestamp")
