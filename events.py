@@ -75,6 +75,43 @@ def register_event_handlers(client, responder):
             responder.notify("event", evt)
             print(f"[telegram] event: {evt['content']['type']} from {evt['sender']['display_name']}", file=sys.stderr)
 
+    @client.on(tg_events.MessageEdited)
+    async def on_message_edited(event):
+        msg = event.message
+
+        # message_to_event does str(msg.chat_id) with no guard, so a None here would
+        # fabricate a chat literally named "None".
+        if msg.chat_id is None:
+            print(f"[telegram] WARN: edit event without chat_id for msg {msg.id}, skipping", file=sys.stderr)
+            return
+
+        chat = await event.get_chat()
+        if isinstance(chat, User):
+            chat_type = "direct"
+        elif isinstance(chat, Channel) and not chat.megagroup:
+            return
+        else:
+            chat_type = "group"
+
+        evt = await message_to_event(msg, chat_type)
+        if "text" not in evt["content"]:
+            # Media caption edits are out of scope: message_to_event's media branches carry no
+            # text, so core would drop the event anyway. Say so rather than failing silently.
+            print(
+                f"[telegram] WARN: edit of non-text message {msg.id} "
+                f"({evt['content']['type']}) not supported, skipping",
+                file=sys.stderr,
+            )
+            return
+
+        evt["type"] = "edit"
+        # Milliseconds, converted at the adapter boundary — core must never guess the unit.
+        edit_date = msg.edit_date or msg.date
+        evt["timestamp"] = int(edit_date.timestamp() * 1000)
+
+        responder.notify("event", evt)
+        print(f"[telegram] edit: message {msg.id} updated", file=sys.stderr)
+
     @client.on(tg_events.MessageDeleted)
     async def on_message_deleted(event):
         for msg_id in event.deleted_ids:

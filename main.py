@@ -47,7 +47,7 @@ async def run_adapter():
 
         return {
             "platform": "telegram",
-            "supported_events": ["message", "unsend"],
+            "supported_events": ["message", "edit", "unsend"],
             "can_send": True,
             "can_backfill": True,
             "platform_rate_limits": {
