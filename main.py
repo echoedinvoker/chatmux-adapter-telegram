@@ -5,7 +5,7 @@ import sys
 
 from responder import Responder
 from auth import create_client, interactive_auth
-from handlers import handle_get_contacts, handle_get_chats, handle_get_message_boxes, handle_backfill, handle_send_message
+from handlers import handle_get_contacts, handle_get_chats, handle_backfill, handle_send_message
 
 
 async def run_adapter():
@@ -66,9 +66,6 @@ async def run_adapter():
     async def handle_chats(params):
         return await handle_get_chats(client)
 
-    async def handle_message_boxes(params):
-        return await handle_get_message_boxes(client)
-
     async def handle_backfill_req(params):
         return await handle_backfill(client, params)
 
@@ -76,7 +73,6 @@ async def run_adapter():
     responder.on_request("shutdown", handle_shutdown)
     responder.on_request("get_contacts", handle_contacts)
     responder.on_request("get_chats", handle_chats)
-    responder.on_request("get_message_boxes", handle_message_boxes)
     responder.on_request("backfill", handle_backfill_req)
 
     async def handle_send(params):

@@ -109,3 +109,25 @@ Development 過程中發現的協定（adapter-protocol.md）缺口紀錄。Phas
 - **defer**（MVP 不處理）：G2, G3, G8 = **3 條**
 - **已修**：G-new-4, G4 = **2 條**
 - **Breaking change**：G-new-12 — LINE adapter send_message 需移除 prefix 剝除（一行刪除）
+
+---
+
+## 實際裁決結果回寫（protocol v0.3，2026-07-25）
+
+v0.2 的裁決落地時只改了文件、沒有測試守衛，三個缺口被 [[chatmux 協定 v0.2 泛化缺口閉環]] 重新打開並閉環。以下是**實作後的真實狀態**，取代上表中的計畫性描述。
+
+| Gap | v0.2 裁決 | v0.3 實際結果 |
+|-----|----------|--------------|
+| **G1** | get_message_boxes 改 optional，core 回 -32601 時「直接用 get_chats 結果做 backfill 排序」 | **裁決本身 under-specified，已補**。`get_chats` response schema 當時**沒有任何時間欄位**，承諾的 fallback 照著做不出來——誠實回 -32601 的 adapter 會拿到全部 `last_message_at = NULL`，500 則冷啟動預算花在隨機對話上。v0.3 為 `get_chats` 新增 optional `last_message_at`（ms epoch）補上排序訊號。另：core 的偵測原本比對**錯誤訊息文字**（`errMsg.includes("-32601")`），第三方 adapter 換措辭就失效，已改讀 JSON-RPC `error.code`，並有測試守衛（措辭無關 + 非 -32601 不被誤吞）|
+| **G-new-8** | fix-core「查 chats 表的 type 而非靠 ID 前綴」 | **實作偏離裁決，已改為直接刪除**。v0.2 把 SELECT 從 `id` 擴成 `id, type`，但取回的 `type` **一行都沒用到**；真正取代 `startsWith("c")` 的是 insert 分支的 `contactName ? "direct" : "group"`——**用一個新的平台假設換掉舊的**。v0.3 認定 `chats.type` 是 `NOT NULL CHECK`、沒有誠實的值可猜，因此**整個 insert 分支刪除**：`get_chats` 是 chat 存在性與 type 的唯一權威，未被 `get_chats` 回報的 message box 跳過並 WARN。未使用的 `SELECT id, type` 一併收掉 |
+| **G-new-11** | 被 G1 吸收，修正文件為 raw array | 維持。文件已為 raw array + optional |
+| **G-new-5** | 「Telegram `get_contacts()` 回傳 0 個」 | ⚠️ **描述有誤，實際是壞的**。乾淨 data dir 冷啟動實測：`'TelegramClient' object has no attribute 'get_contacts'`——這個方法**不存在於 Telethon client**，每次冷啟動直接 throw。Telegram 的 contacts 表從來沒被填過，不是稀疏，是**空的**。這反過來成為 G-new-8 的最強證據（contact cache 恆空 → 舊啟發式會把每個 Telegram 私聊判成 group）。**尚未修復**，屬獨立缺口 |
+
+### Telegram adapter 本次改動
+
+- **移除 `get_message_boxes`**（`main.py` import + wrapper + 註冊、`handlers.py` function、對應測試）。它原本是 `get_dialogs()` 的第二份包裝，與自己的 `get_chats` 同源——LINE 專有概念不是被消除，是被**複製到第二個平台**。刪掉才讓 optional fallback 路徑第一次真的被壓測
+- **`handle_get_chats` 新增 `last_message_at`**（`dialog.date` → ms epoch，無 date 時回 `None` 不回 `0`）
+
+### 驗證方式（乾淨 data dir，非現有 data dir）
+
+現有 DB 的 telegram chats 已有舊的 `last_message_at`（過去 get_message_boxes 寫入的），在現有 data dir 上跑會**看起來一切正常**、排序退化看不出來。因此完成判定用臨時 `CHATMUX_DATA_DIR` 真冷啟動：30/30 chats 有非 null `last_message_at`、0 筆 epoch-0 偽值、實際 backfill 順序與 `ORDER BY last_message_at DESC` 前五名逐位相同。

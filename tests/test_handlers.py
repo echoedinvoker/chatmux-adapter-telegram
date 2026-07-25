@@ -1,7 +1,7 @@
 import asyncio
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
-from handlers import handle_get_contacts, handle_get_chats, handle_get_message_boxes, handle_backfill, handle_send_message
+from handlers import handle_get_contacts, handle_get_chats, handle_backfill, handle_send_message
 
 
 def make_user(id, first_name, last_name=None):
@@ -97,19 +97,28 @@ class TestGetChats:
         assert len(result["chats"]) == 1
         assert result["chats"][0]["platform_id"] == "100"
 
-
-class TestGetMessageBoxes:
-    async def test_returns_same_as_get_chats_with_timestamp(self):
+    async def test_includes_last_message_at_ms_epoch(self):
+        # protocol v0.3: get_chats carries the backfill ordering signal, so
+        # core no longer needs get_message_boxes to learn recency.
         client = MagicMock()
         client.get_dialogs = AsyncMock(return_value=[
             make_dialog(100, "Alice", "user"),
         ])
 
-        result = await handle_get_message_boxes(client)
+        result = await handle_get_chats(client)
 
-        assert len(result) == 1
-        assert result[0]["id"] == "100"
-        assert "lastDeliveredTime" in result[0]
+        assert result["chats"][0]["last_message_at"] == 1700000000000
+
+    async def test_last_message_at_is_none_when_dialog_has_no_date(self):
+        client = MagicMock()
+        dialog = make_dialog(100, "Alice", "user")
+        dialog.date = None
+        client.get_dialogs = AsyncMock(return_value=[dialog])
+
+        result = await handle_get_chats(client)
+
+        # None, not 0 — core must be able to tell "no signal" from "epoch 0".
+        assert result["chats"][0]["last_message_at"] is None
 
 
 class TestBackfill:

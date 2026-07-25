@@ -38,23 +38,14 @@ async def handle_get_chats(client):
             "platform_id": str(dialog.id),
             "type": chat_type,
             "name": dialog.name,
+            # protocol v0.3 ordering signal for core's cold-start backfill.
+            # None (not 0) when absent, so core can tell "no signal" apart
+            # from a real epoch-0 timestamp.
+            "last_message_at": (
+                int(dialog.date.timestamp() * 1000) if dialog.date else None
+            ),
         })
     return {"chats": chats}
-
-
-async def handle_get_message_boxes(client):
-    dialogs = await client.get_dialogs()
-    boxes = []
-    for dialog in dialogs:
-        entity = dialog.entity
-        if isinstance(entity, Channel) and not entity.megagroup:
-            continue
-
-        boxes.append({
-            "id": str(dialog.id),
-            "lastDeliveredTime": int(dialog.date.timestamp() * 1000),
-        })
-    return boxes
 
 
 async def handle_send_message(client, params):

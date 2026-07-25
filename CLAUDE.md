@@ -12,12 +12,17 @@ Telegram adapter for chatmux. Communicates with chatmux core via stdio JSON-RPC.
 
 ## Protocol contract
 
-Follow `~/Documents/chatmux/docs/adapter-protocol.md` (v0.2). This adapter contributed most of the v0.2 protocol changes — see `protocol-gaps.md` for the full audit.
+Follow `~/Documents/chatmux/docs/adapter-protocol.md` (v0.3). This adapter contributed most of the v0.2 protocol changes — see `protocol-gaps.md` for the full audit and the v0.3 write-back of what actually shipped.
 
-Key v0.2 rules:
+Key rules:
 - `chat_id` in core→adapter requests is raw `platform_id` (no `platform:` prefix)
 - `raw` field in events is optional (Telethon objects have circular refs)
-- `get_message_boxes` is optional (this adapter supports it but could drop it)
+- `get_message_boxes` is optional and **this adapter does not implement it** — the
+  responder answers `-32601` and core skips the step. It was a second wrapper around
+  `get_dialogs()`, i.e. the same source as our own `get_chats`. Do not re-add it.
+- `get_chats` returns optional `last_message_at` (ms epoch, v0.3). This is core's only
+  backfill ordering signal now that `get_message_boxes` is gone — drop it and cold-start
+  ordering silently degrades to arbitrary. Return `None`, never `0`, when unknown.
 
 ## Testing
 
