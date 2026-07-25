@@ -1,5 +1,13 @@
 # Protocol Gaps — chatmux Telegram adapter
 
+> **Internal working document, written in Chinese.** It is the build log of how the
+> adapter protocol was hardened: every place the v0.1 protocol turned out to encode a
+> LINE-specific assumption, found by writing this adapter from the spec alone (a
+> different language, a different repo, deliberately without reading the LINE adapter's
+> source). Kept in the repo for provenance, not as user documentation — nothing here is
+> needed to run or use the adapter. The protocol itself is documented in English at
+> [chatmux/docs/adapter-protocol.md](https://github.com/echoedinvoker/chatmux/blob/main/docs/adapter-protocol.md).
+
 Development 過程中發現的協定（adapter-protocol.md）缺口紀錄。Phase 6 審計的輸入。
 
 ## 分類

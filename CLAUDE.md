@@ -12,7 +12,7 @@ Telegram adapter for chatmux. Communicates with chatmux core via stdio JSON-RPC.
 
 ## Protocol contract
 
-Follow `~/Documents/chatmux/docs/adapter-protocol.md` (v0.3). This adapter contributed most of the v0.2 protocol changes — see `protocol-gaps.md` for the full audit and the v0.3 write-back of what actually shipped.
+Follow `~/Documents/chatmux/docs/adapter-protocol.md` (v0.3). This adapter contributed most of the v0.2 protocol changes — see `docs/internal/protocol-gaps.md` for the full audit and the v0.3 write-back of what actually shipped.
 
 Key rules:
 - `chat_id` in core→adapter requests is raw `platform_id` (no `platform:` prefix)
