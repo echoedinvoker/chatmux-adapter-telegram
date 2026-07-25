@@ -3,7 +3,7 @@
 Telegram adapter for [chatmux](https://github.com/echoedinvoker/chatmux) — reads and sends Telegram messages via MTProto user session (Telethon).
 
 This is a **child process of the chatmux daemon**, not a standalone program. It speaks the
-[adapter protocol](https://github.com/echoedinvoker/chatmux/blob/master/docs/adapter-protocol.md)
+[adapter protocol](https://github.com/echoedinvoker/chatmux/blob/main/docs/adapter-protocol.md)
 (stdio JSON-RPC) and has no UI of its own. To read your Telegram messages in an editor, pair it
 with a consumer such as [chat.nvim](https://github.com/echoedinvoker/chat.nvim).
 
