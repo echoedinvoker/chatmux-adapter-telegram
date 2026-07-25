@@ -70,10 +70,14 @@ async def handle_get_self(client):
 async def handle_backfill(client, params):
     chat_id = int(params["chat_id"])
     before_timestamp = params.get("before_timestamp")
+    before_message_id = params.get("before_message_id")
     count = params.get("count", 50)
 
+    # protocol v0.6: offset_id 比 offset_date 精準（同秒多訊息不會漏）。
+    # 兩者指向同一則訊息，所以有 offset_id 時不再傳冗餘的 offset_date。
+    offset_id = int(before_message_id) if before_message_id else 0
     offset_date = None
-    if before_timestamp:
+    if not offset_id and before_timestamp:
         offset_date = datetime.fromtimestamp(before_timestamp / 1000, tz=timezone.utc)
 
     try:
@@ -86,7 +90,9 @@ async def handle_backfill(client, params):
     else:
         chat_type = "group"
 
-    messages = await client.get_messages(chat_id, limit=count, offset_date=offset_date)
+    messages = await client.get_messages(
+        chat_id, limit=count, offset_id=offset_id, offset_date=offset_date
+    )
 
     events = []
     for msg in messages:

@@ -192,6 +192,44 @@ class TestBackfill:
 
         assert result["has_more"] is True
 
+    async def test_uses_offset_id_when_before_message_id_given(self):
+        client = MagicMock()
+        chat_entity = MagicMock()
+        from telethon.tl.types import User
+        chat_entity.__class__ = User
+        client.get_messages = AsyncMock(return_value=[])
+        client.get_entity = AsyncMock(return_value=chat_entity)
+
+        await handle_backfill(client, {
+            "chat_id": "100",
+            "before_timestamp": 1700000001000,
+            "before_message_id": "4242",
+            "count": 50,
+        })
+
+        kwargs = client.get_messages.call_args.kwargs
+        assert kwargs["offset_id"] == 4242
+        # 冗餘的 offset_date 不傳（兩者指向同一則訊息，少一個參數少一個出錯面）
+        assert kwargs.get("offset_date") is None
+
+    async def test_falls_back_to_offset_date_without_before_message_id(self):
+        client = MagicMock()
+        chat_entity = MagicMock()
+        from telethon.tl.types import User
+        chat_entity.__class__ = User
+        client.get_messages = AsyncMock(return_value=[])
+        client.get_entity = AsyncMock(return_value=chat_entity)
+
+        await handle_backfill(client, {
+            "chat_id": "100",
+            "before_timestamp": 1700000001000,
+            "count": 50,
+        })
+
+        kwargs = client.get_messages.call_args.kwargs
+        assert kwargs["offset_date"] is not None
+        assert not kwargs.get("offset_id")
+
 
 class TestSendMessage:
     async def test_sends_and_returns_result(self):
