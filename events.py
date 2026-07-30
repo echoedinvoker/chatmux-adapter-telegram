@@ -25,6 +25,14 @@ async def message_to_event(msg, chat_type="direct"):
     else:
         content = {"type": "text", "text": ""}
 
+    # A media message can carry a caption, and until now we dropped it. Only
+    # attach it when there is one: assigning unconditionally would turn the
+    # content_text of every existing caption-less image row from NULL into an
+    # empty string, changing what stored queries and FTS see for 2000+ rows to
+    # record something that was never said.
+    if content["type"] != "text" and msg.text:
+        content["text"] = msg.text
+
     sender_name = ""
     try:
         sender = await msg.get_sender()
@@ -94,15 +102,12 @@ def register_event_handlers(client, responder):
             chat_type = "group"
 
         evt = await message_to_event(msg, chat_type)
-        if "text" not in evt["content"]:
-            # Media caption edits are out of scope: message_to_event's media branches carry no
-            # text, so core would drop the event anyway. Say so rather than failing silently.
-            print(
-                f"[telegram] WARN: edit of non-text message {msg.id} "
-                f"({evt['content']['type']}) not supported, skipping",
-                file=sys.stderr,
-            )
-            return
+        # core requires content.text to be a string on an edit, and a caption
+        # that was cleared is exactly the case where there is no text to send.
+        # Default it rather than dropping the event: the content type stays
+        # whatever it was, so the edit changes the caption without disturbing
+        # the media the consumer already has.
+        evt["content"].setdefault("text", "")
 
         evt["type"] = "edit"
         # Milliseconds, converted at the adapter boundary — core must never guess the unit.
