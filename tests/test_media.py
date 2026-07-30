@@ -2,6 +2,8 @@
 
 import base64
 
+import pytest
+
 from media import media_route, handle_get_media
 
 
@@ -145,14 +147,18 @@ async def test_missing_mime_falls_back_to_octet_stream():
     assert out["mime"] == "application/octet-stream"
 
 
-async def test_platform_error_becomes_unavailable_not_raise():
-    # 協定鐵律：拿不到回 unavailable，不要 throw。throw 對 core 的意思是「重試」
+async def test_unexpected_error_propagates_for_retry():
+    # `unavailable` means "asking again won't help" and core caches it forever.
+    # A transient failure is not that: swallowing it into "gone" would hide a
+    # photo that is still there, with no way back short of editing
+    # negative.json by hand. Letting it raise means core writes a 24h TTL
+    # negative cache and tries again tomorrow.
     class Boom(FakeClient):
         async def get_messages(self, entity, ids=None):
             raise RuntimeError("network down")
 
-    out = await handle_get_media(Boom(), PARAMS)
-    assert "unavailable" in out
+    with pytest.raises(RuntimeError, match="network down"):
+        await handle_get_media(Boom(), PARAMS)
 
 
 async def test_ids_passed_as_int_not_string():

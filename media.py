@@ -57,45 +57,44 @@ def media_route(msg) -> str:
 async def handle_get_media(client, params) -> dict:
     """Answer core's get_media: fetch the message again and return its bytes.
 
-    Never raises. Failing to get the bytes is reported as an `unavailable`
-    result, which is a *successful* response — it tells core "asking again
-    won't help". Throwing means "this attempt failed, retry later" and writes a
-    24h TTL negative cache instead. Getting the two mixed up either re-hits the
-    network on every scroll past a deleted photo, or permanently hides a photo
-    that is still there because of one flaky moment.
+    The two failure vocabularies are not interchangeable. An `unavailable`
+    result is a *successful* response meaning "asking again won't help", and
+    core remembers it forever. Raising means "this attempt failed", and core
+    writes a 24h TTL negative cache instead. So only the cases we are certain
+    about — the message is gone, the type has no fetchable media, the download
+    came back empty — answer `unavailable`. Anything unexpected (a dropped
+    connection, a FloodWait, a session hiccup) is left to propagate: hiding a
+    photo that is still there, permanently and with no way back short of
+    editing negative.json by hand, is the worse of the two mistakes.
     """
     # params["raw"] is always None here: this adapter never sends `raw` on its
     # events. chat_id + platform_message_id is all we get, and all we need.
-    try:
-        chat_id = int(params["chat_id"])
-        msg_id = int(params["platform_message_id"])
+    chat_id = int(params["chat_id"])
+    msg_id = int(params["platform_message_id"])
 
-        msg = await client.get_messages(chat_id, ids=msg_id)
+    msg = await client.get_messages(chat_id, ids=msg_id)
 
-        route = media_route(msg)
-        if route != "download":
-            return {"unavailable": route}
+    route = media_route(msg)
+    if route != "download":
+        return {"unavailable": route}
 
-        data = await client.download_media(msg, file=bytes)
-        # download_media is `str | bytes | None`; `not data` covers both the
-        # None and the empty-bytes case without a TypeError.
-        if not data:
-            return {"unavailable": "gone"}
-
-        file = getattr(msg, "file", None)
-        result = {
-            "bytes_base64": base64.b64encode(data).decode("ascii"),
-            "mime": (getattr(file, "mime_type", None) if file is not None else None)
-            or "application/octet-stream",
-        }
-        file_name = getattr(file, "name", None) if file is not None else None
-        if file_name:
-            result["file_name"] = file_name
-        return result
-    except Exception as e:
+    data = await client.download_media(msg, file=bytes)
+    # download_media is `str | bytes | None`; `not data` covers both the
+    # None and the empty-bytes case without a TypeError.
+    if not data:
         print(
-            f"[telegram] get_media failed for {params.get('chat_id')}/"
-            f"{params.get('platform_message_id')}: {e}",
+            f"[telegram] get_media: empty download for {chat_id}/{msg_id}, reporting gone",
             file=sys.stderr,
         )
         return {"unavailable": "gone"}
+
+    file = getattr(msg, "file", None)
+    result = {
+        "bytes_base64": base64.b64encode(data).decode("ascii"),
+        "mime": (getattr(file, "mime_type", None) if file is not None else None)
+        or "application/octet-stream",
+    }
+    file_name = getattr(file, "name", None) if file is not None else None
+    if file_name:
+        result["file_name"] = file_name
+    return result
