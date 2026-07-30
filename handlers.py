@@ -2,14 +2,21 @@
 
 import asyncio
 from datetime import datetime, timezone
+from telethon.tl import functions
 from telethon.tl.types import User, Chat, Channel
 from events import message_to_event
 
 
 async def handle_get_contacts(client):
-    result = await client.get_contacts()
+    # TelegramClient has no get_contacts method — the friendly wrapper other
+    # Telethon calls have does not exist for this one, so the raw request is
+    # the API. The old call raised AttributeError on every cold start; core
+    # logged it and moved on, which is why it went unnoticed.
+    # hash=0 asks for the full list rather than a diff.
+    result = await client(functions.contacts.GetContactsRequest(hash=0))
     contacts = []
-    for user in result.users:
+    # ContactsNotModified carries no users; only Contacts does.
+    for user in getattr(result, "users", []):
         name_parts = [user.first_name or ""]
         if user.last_name:
             name_parts.append(user.last_name)
@@ -38,10 +45,12 @@ async def handle_get_chats(client):
             "platform_id": str(dialog.id),
             "type": chat_type,
             "name": dialog.name,
-            # protocol v0.3 ordering signal for core's cold-start backfill.
+            # protocol v0.7 ordering signal for core's cold-start backfill.
+            # Named last_message_at in v0.3; core still accepts that as a
+            # deprecated alias, which is why sending the old name looked fine.
             # None (not 0) when absent, so core can tell "no signal" apart
             # from a real epoch-0 timestamp.
-            "last_message_at": (
+            "last_activity_at": (
                 int(dialog.date.timestamp() * 1000) if dialog.date else None
             ),
         })

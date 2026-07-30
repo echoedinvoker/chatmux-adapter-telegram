@@ -87,15 +87,20 @@ class SpyIndex:
         return None
 
 
+def make_contacts_client(users):
+    # TelegramClient has no get_contacts method — the raw request is invoked by
+    # calling the client itself, so the fake has to be callable and awaitable.
+    contacts_result = MagicMock()
+    contacts_result.users = users
+    return AsyncMock(return_value=contacts_result)
+
+
 class TestGetContacts:
     async def test_returns_contacts_in_protocol_format(self):
-        client = MagicMock()
-        contacts_result = MagicMock()
-        contacts_result.users = [
+        client = make_contacts_client([
             make_user(111, "Alice", "Wang"),
             make_user(222, "Bob"),
-        ]
-        client.get_contacts = AsyncMock(return_value=contacts_result)
+        ])
 
         result = await handle_get_contacts(client)
 
@@ -106,13 +111,26 @@ class TestGetContacts:
         assert result["contacts"][1]["display_name"] == "Bob"
 
     async def test_empty_contacts(self):
-        client = MagicMock()
-        contacts_result = MagicMock()
-        contacts_result.users = []
-        client.get_contacts = AsyncMock(return_value=contacts_result)
-
-        result = await handle_get_contacts(client)
+        result = await handle_get_contacts(make_contacts_client([]))
         assert result["contacts"] == []
+
+    async def test_uses_the_raw_request_not_a_client_method(self):
+        # TelegramClient.get_contacts does not exist on 1.44.0, so the old call
+        # raised AttributeError on every cold start. The mock in the tests above
+        # answered a method the real client never had, which is exactly why this
+        # stayed broken while the suite was green.
+        from telethon.tl.functions.contacts import GetContactsRequest
+
+        client = make_contacts_client([make_user(111, "Alice")])
+        await handle_get_contacts(client)
+
+        request = client.call_args.args[0]
+        assert isinstance(request, GetContactsRequest)
+
+    async def test_contacts_not_modified_is_not_a_crash(self):
+        # ContactsNotModified has no .users at all.
+        client = AsyncMock(return_value=MagicMock(spec=[]))
+        assert await handle_get_contacts(client) == {"contacts": []}
 
 
 class TestGetChats:
@@ -144,9 +162,10 @@ class TestGetChats:
         assert len(result["chats"]) == 1
         assert result["chats"][0]["platform_id"] == "100"
 
-    async def test_includes_last_message_at_ms_epoch(self):
-        # protocol v0.3: get_chats carries the backfill ordering signal, so
-        # core no longer needs get_message_boxes to learn recency.
+    async def test_includes_last_activity_at_ms_epoch(self):
+        # protocol v0.7: the ordering signal is last_activity_at. It was named
+        # last_message_at in v0.3, which core still accepts as a deprecated
+        # alias — so sending the old name keeps working and keeps us behind.
         client = MagicMock()
         client.get_dialogs = AsyncMock(return_value=[
             make_dialog(100, "Alice", "user"),
@@ -154,9 +173,10 @@ class TestGetChats:
 
         result = await handle_get_chats(client)
 
-        assert result["chats"][0]["last_message_at"] == 1700000000000
+        assert result["chats"][0]["last_activity_at"] == 1700000000000
+        assert "last_message_at" not in result["chats"][0]
 
-    async def test_last_message_at_is_none_when_dialog_has_no_date(self):
+    async def test_last_activity_at_is_none_when_dialog_has_no_date(self):
         client = MagicMock()
         dialog = make_dialog(100, "Alice", "user")
         dialog.date = None
@@ -165,7 +185,7 @@ class TestGetChats:
         result = await handle_get_chats(client)
 
         # None, not 0 — core must be able to tell "no signal" from "epoch 0".
-        assert result["chats"][0]["last_message_at"] is None
+        assert result["chats"][0]["last_activity_at"] is None
 
 
 class TestBackfill:
