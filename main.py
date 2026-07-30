@@ -6,6 +6,7 @@ import sys
 from responder import Responder
 from auth import create_client, interactive_auth
 from handlers import handle_get_contacts, handle_get_chats, handle_backfill, handle_send_message, handle_get_self
+from media import handle_get_media
 
 
 async def run_adapter():
@@ -84,6 +85,11 @@ async def run_adapter():
         return await handle_get_self(client)
 
     responder.on_request("get_self", handle_self)
+
+    async def handle_media(params):
+        return await handle_get_media(client, params)
+
+    responder.on_request("get_media", handle_media)
 
     await responder.run()
 
