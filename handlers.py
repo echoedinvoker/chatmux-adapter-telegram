@@ -67,7 +67,7 @@ async def handle_get_self(client):
     return {"platform_id": str(me.id), "display_name": " ".join(parts).strip()}
 
 
-async def handle_backfill(client, params):
+async def handle_backfill(client, params, index=None):
     chat_id = int(params["chat_id"])
     before_timestamp = params.get("before_timestamp")
     before_message_id = params.get("before_message_id")
@@ -93,6 +93,13 @@ async def handle_backfill(client, params):
     messages = await client.get_messages(
         chat_id, limit=count, offset_id=offset_id, offset_date=offset_date
     )
+
+    # History counts too: the live path only indexes DMs seen since this daemon
+    # started, so without this every older message would miss the index and its
+    # deletion would still be dropped. index is None on a cold start, before
+    # connect_background has built it.
+    if index is not None and chat_type == "direct":
+        index.put_many([(m.id, chat_id) for m in messages])
 
     events = []
     for msg in messages:

@@ -7,6 +7,7 @@ from responder import Responder
 from auth import create_client, interactive_auth
 from handlers import handle_get_contacts, handle_get_chats, handle_backfill, handle_send_message, handle_get_self
 from media import handle_get_media
+from dm_index import DmIndex
 
 
 async def run_adapter():
@@ -18,13 +19,14 @@ async def run_adapter():
     responder = Responder(reader)
     client = None
     data_dir = None
+    index = None
 
     async def handle_initialize(params):
         nonlocal client, data_dir
         data_dir = params.get("data_dir", "")
 
         async def connect_background():
-            nonlocal client
+            nonlocal client, index
             try:
                 client = create_client(data_dir)
                 await client.connect()
@@ -38,8 +40,10 @@ async def run_adapter():
                 print(f"[telegram] connected as {me.first_name} (id={me.id})", file=sys.stderr)
                 responder.notify("status", {"state": "connected"})
 
+                index = DmIndex(data_dir)
+
                 from events import register_event_handlers
-                register_event_handlers(client, responder)
+                register_event_handlers(client, responder, index)
             except Exception as e:
                 print(f"[telegram] connection failed: {e}", file=sys.stderr)
                 responder.notify("error", {"severity": "fatal", "message": str(e)})
@@ -68,7 +72,7 @@ async def run_adapter():
         return await handle_get_chats(client)
 
     async def handle_backfill_req(params):
-        return await handle_backfill(client, params)
+        return await handle_backfill(client, params, index)
 
     responder.on_request("initialize", handle_initialize)
     responder.on_request("shutdown", handle_shutdown)

@@ -62,8 +62,13 @@ async def message_to_event(msg, chat_type="direct"):
     }
 
 
-def register_event_handlers(client, responder):
-    """Register Telethon event handlers that forward to chatmux responder."""
+def register_event_handlers(client, responder, index):
+    """Register Telethon event handlers that forward to chatmux responder.
+
+    `index` is a DmIndex: MessageDeleted carries no peer for direct messages, so
+    every DM we see is recorded here in order to answer "which chat was that?"
+    when the deletion arrives.
+    """
     import sys
     from telethon.tl.types import Channel
 
@@ -77,6 +82,10 @@ def register_event_handlers(client, responder):
             return
         else:
             chat_type = "group"
+
+        if chat_type == "direct":
+            # Only DMs: a group deletion already tells us its peer.
+            index.put(msg.id, msg.chat_id)
 
         evt = await message_to_event(msg, chat_type)
         if evt:
@@ -122,7 +131,19 @@ def register_event_handlers(client, responder):
         for msg_id in event.deleted_ids:
             chat_id = event.chat_id
             if chat_id is None:
-                print(f"[telegram] WARN: delete event without chat_id for msg {msg_id}, skipping", file=sys.stderr)
+                # Telegram omits the peer on direct-message deletions. The
+                # event's own peer always wins when present; only when it is
+                # missing do we ask what we recorded when the message arrived.
+                chat_id = index.get(msg_id)
+            if chat_id is None:
+                # Covers messages sent before this index existed, and DMs never
+                # seen by the live or backfill path. Guessing a chat would
+                # retract someone else's message, so a miss stays a miss.
+                print(
+                    f"[telegram] WARN: delete event without chat_id for msg {msg_id} "
+                    f"and no DM index entry, skipping",
+                    file=sys.stderr,
+                )
                 continue
 
             responder.notify("event", {

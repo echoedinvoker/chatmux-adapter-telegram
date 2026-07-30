@@ -2,6 +2,8 @@
 
 from datetime import datetime, timezone
 
+from telethon.tl.types import User
+
 from events import message_to_event, register_event_handlers
 
 
@@ -103,6 +105,23 @@ class SpyClient:
         return deco
 
 
+class SpyIndex:
+    def __init__(self):
+        self.puts = []
+
+    def put(self, message_id, chat_id):
+        self.puts.append((message_id, chat_id))
+
+    def put_many(self, rows):
+        self.puts.extend(rows)
+
+    def get(self, message_id):
+        for mid, cid in self.puts:
+            if mid == message_id:
+                return cid
+        return None
+
+
 def _handler(client, name_fragment):
     for _, fn in client.handlers:
         if name_fragment in fn.__name__:
@@ -126,7 +145,7 @@ def _events(responder):
 
 async def test_media_edit_is_forwarded_with_empty_text():
     client, responder = SpyClient(), SpyResponder()
-    register_event_handlers(client, responder)
+    register_event_handlers(client, responder, SpyIndex())
 
     msg = FakeMsg(photo=object(), text="", id=21944, chat_id=-1004473403544)
     msg.edit_date = msg.date
@@ -144,7 +163,7 @@ async def test_media_edit_is_forwarded_with_empty_text():
 
 async def test_media_edit_with_caption_carries_caption():
     client, responder = SpyClient(), SpyResponder()
-    register_event_handlers(client, responder)
+    register_event_handlers(client, responder, SpyIndex())
     msg = FakeMsg(photo=object(), text="new caption", id=21945, chat_id=-1004473403544)
     msg.edit_date = msg.date
 
@@ -159,7 +178,7 @@ async def test_media_edit_keeps_its_content_type():
     # overwrite the row's content_type and the photo would stop rendering — the
     # "[圖片載入中…] forever" shape (F9's R15) rather than a caption change.
     client, responder = SpyClient(), SpyResponder()
-    register_event_handlers(client, responder)
+    register_event_handlers(client, responder, SpyIndex())
     msg = FakeMsg(photo=object(), text="cap", id=21946, chat_id=-1004473403544)
     msg.edit_date = msg.date
 
@@ -171,9 +190,145 @@ async def test_edit_without_chat_id_is_still_skipped():
     # Unrelated early return that must survive: message_to_event does
     # str(msg.chat_id) unguarded, so a None here fabricates a chat named "None".
     client, responder = SpyClient(), SpyResponder()
-    register_event_handlers(client, responder)
+    register_event_handlers(client, responder, SpyIndex())
     msg = FakeMsg(photo=object(), text="x", id=21947, chat_id=None)
     msg.edit_date = msg.date
 
     await _handler(client, "edited")(_edit_event(msg))
     assert _events(responder) == []
+
+
+# --- DM index writes --------------------------------------------------------
+
+
+def _new_message_event(msg, chat):
+    class Ev:
+        message = msg
+
+        async def get_chat(self):
+            return chat
+
+    return Ev()
+
+
+async def test_direct_message_is_indexed():
+    client, responder, idx = SpyClient(), SpyResponder(), SpyIndex()
+    register_event_handlers(client, responder, idx)
+    msg = FakeMsg(text="hi", id=21691, chat_id=7869659098)
+
+    await _handler(client, "new_message")(_new_message_event(msg, User(id=7869659098)))
+    assert (21691, 7869659098) in idx.puts
+
+
+async def test_group_message_is_not_indexed():
+    # Group deletions already carry a peer, so indexing them would grow the
+    # table for nothing.
+    client, responder, idx = SpyClient(), SpyResponder(), SpyIndex()
+    register_event_handlers(client, responder, idx)
+    msg = FakeMsg(text="hi", id=5241, chat_id=-1004473403544)
+
+    await _handler(client, "new_message")(_new_message_event(msg, object()))
+    assert idx.puts == []
+
+
+async def test_direct_message_is_still_forwarded():
+    # Indexing is a side effect; it must not swallow the event itself.
+    client, responder, idx = SpyClient(), SpyResponder(), SpyIndex()
+    register_event_handlers(client, responder, idx)
+    msg = FakeMsg(text="hi", id=21691, chat_id=7869659098)
+
+    await _handler(client, "new_message")(_new_message_event(msg, User(id=7869659098)))
+    evts = _events(responder)
+    assert len(evts) == 1
+    assert evts[0]["chat"]["type"] == "direct"
+
+
+# --- DM deletion ------------------------------------------------------------
+
+
+async def test_dm_delete_uses_index():
+    client, responder, idx = SpyClient(), SpyResponder(), SpyIndex()
+    register_event_handlers(client, responder, idx)
+    idx.put(21691, 7869659098)
+
+    class Ev:
+        deleted_ids = [21691]
+        chat_id = None
+
+    await _handler(client, "deleted")(Ev())
+    evts = _events(responder)
+    assert len(evts) == 1
+    assert evts[0]["type"] == "unsend"
+    assert evts[0]["chat"]["platform_id"] == "7869659098"
+    assert evts[0]["platform_message_id"] == "21691"
+
+
+async def test_dm_delete_miss_emits_nothing():
+    # A miss stays a miss. Guessing a chat would retract someone else's message.
+    client, responder, idx = SpyClient(), SpyResponder(), SpyIndex()
+    register_event_handlers(client, responder, idx)
+
+    class Ev:
+        deleted_ids = [999999]
+        chat_id = None
+
+    await _handler(client, "deleted")(Ev())
+    assert _events(responder) == []
+
+
+async def test_group_delete_still_uses_event_chat_id():
+    client, responder, idx = SpyClient(), SpyResponder(), SpyIndex()
+    register_event_handlers(client, responder, idx)
+
+    class Ev:
+        deleted_ids = [5241]
+        chat_id = -1004473403544
+
+    await _handler(client, "deleted")(Ev())
+    evts = _events(responder)
+    assert evts[0]["chat"]["platform_id"] == "-1004473403544"
+
+
+async def test_group_delete_does_not_consult_the_index():
+    # The event's own peer wins. Falling back to a stale index entry for an id
+    # that also exists in some DM would retract the wrong message.
+    client, responder, idx = SpyClient(), SpyResponder(), SpyIndex()
+    register_event_handlers(client, responder, idx)
+    idx.put(5241, 7869659098)
+
+    class Ev:
+        deleted_ids = [5241]
+        chat_id = -1004473403544
+
+    await _handler(client, "deleted")(Ev())
+    assert _events(responder)[0]["chat"]["platform_id"] == "-1004473403544"
+
+
+async def test_multiple_deleted_ids_emit_one_event_each():
+    # 協定明文：一次刪多則要逐則送（docs/adapter-protocol.md §unsend）
+    client, responder, idx = SpyClient(), SpyResponder(), SpyIndex()
+    register_event_handlers(client, responder, idx)
+    idx.put(1, 100)
+    idx.put(2, 100)
+
+    class Ev:
+        deleted_ids = [1, 2]
+        chat_id = None
+
+    await _handler(client, "deleted")(Ev())
+    assert len(_events(responder)) == 2
+
+
+async def test_partial_index_hit_emits_only_the_hit():
+    client, responder, idx = SpyClient(), SpyResponder(), SpyIndex()
+    register_event_handlers(client, responder, idx)
+    idx.put(1, 100)
+
+    class Ev:
+        deleted_ids = [1, 999999]
+        chat_id = None
+
+    await _handler(client, "deleted")(Ev())
+    evts = _events(responder)
+    assert len(evts) == 1
+    assert evts[0]["platform_message_id"] == "1"

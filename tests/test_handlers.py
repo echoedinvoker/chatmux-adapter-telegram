@@ -40,6 +40,53 @@ def make_dialog(id, name, entity_type="user", megagroup=False):
     return dialog
 
 
+def make_message(id, chat_id=100, text="hi"):
+    msg = MagicMock()
+    msg.id = id
+    msg.text = text
+    msg.date.timestamp.return_value = 1700000000
+    msg.sender_id = 111
+    msg.chat_id = chat_id
+    msg.photo = None
+    msg.video = None
+    msg.sticker = None
+    msg.document = None
+    msg.action = None
+    sender = MagicMock()
+    sender.first_name = "Alice"
+    sender.last_name = ""
+    msg.get_sender = AsyncMock(return_value=sender)
+    return msg
+
+
+def make_backfill_client(messages, entity_type="user"):
+    from telethon.tl.types import User, Chat
+
+    client = MagicMock()
+    chat_entity = MagicMock()
+    chat_entity.__class__ = User if entity_type == "user" else Chat
+    client.get_messages = AsyncMock(return_value=messages)
+    client.get_entity = AsyncMock(return_value=chat_entity)
+    return client
+
+
+class SpyIndex:
+    def __init__(self):
+        self.puts = []
+
+    def put(self, message_id, chat_id):
+        self.puts.append((message_id, chat_id))
+
+    def put_many(self, rows):
+        self.puts.extend(rows)
+
+    def get(self, message_id):
+        for mid, cid in self.puts:
+            if mid == message_id:
+                return cid
+        return None
+
+
 class TestGetContacts:
     async def test_returns_contacts_in_protocol_format(self):
         client = MagicMock()
@@ -229,6 +276,33 @@ class TestBackfill:
         kwargs = client.get_messages.call_args.kwargs
         assert kwargs["offset_date"] is not None
         assert not kwargs.get("offset_id")
+
+    async def test_direct_backfill_populates_the_index(self):
+        # Without this, only messages sent since the last daemon start could be
+        # un-sent: the live path indexes those, and every older DM would miss.
+        index = SpyIndex()
+        client = make_backfill_client([make_message(1), make_message(2)])
+
+        await handle_backfill(client, {"chat_id": "100", "count": 50}, index)
+
+        assert index.puts == [(1, 100), (2, 100)]
+
+    async def test_group_backfill_does_not_populate_the_index(self):
+        index = SpyIndex()
+        client = make_backfill_client([make_message(1, chat_id=-100)], entity_type="chat")
+
+        await handle_backfill(client, {"chat_id": "-100", "count": 50}, index)
+
+        assert index.puts == []
+
+    async def test_backfill_without_index_still_works(self):
+        # core calls backfill before connect_background has built the index on a
+        # cold start; that must degrade to "no indexing", not to a crash.
+        client = make_backfill_client([make_message(1)])
+
+        result = await handle_backfill(client, {"chat_id": "100", "count": 50})
+
+        assert len(result["events"]) == 1
 
 
 class TestSendMessage:
