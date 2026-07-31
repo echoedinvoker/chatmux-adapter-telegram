@@ -7,6 +7,32 @@ This is a **child process of the chatmux daemon**, not a standalone program. It 
 (stdio JSON-RPC) and has no UI of its own. To read your Telegram messages in an editor, pair it
 with a consumer such as [chat.nvim](https://github.com/echoedinvoker/chat.nvim).
 
+## Capabilities and limits
+
+What works: messages, edits, retractions, backfill, sending, and media bytes for photos,
+videos, documents and static stickers (`get_media`, protocol v0.8).
+
+The limits are worth stating plainly, because each one looks like a bug from the outside:
+
+- **Retracting a direct message only works for messages this adapter has indexed.**
+  Telegram omits the peer on `MessageDeleted` for DMs, and the protocol requires a chat on
+  every event. So the adapter keeps its own `message_id` → `chat_id` index of the DMs it
+  has seen, written from both the live stream and backfill. A deletion whose id is not in
+  that index is logged and skipped rather than guessed — guessing would retract someone
+  else's message. In practice this covers DMs seen since the index was introduced;
+  anything older stays on screen after being deleted. Deleting the index file only costs
+  you the accumulated coverage.
+
+- **Animated stickers are reported as unavailable rather than fetched.** `.tgs` (Lottie)
+  and WebM stickers download fine, but consumers render static rasters, so the bytes would
+  draw as garbage — worse than showing nothing. Only `image/webp`, `image/png` and
+  `image/jpeg` stickers are fetched; anything else, including an unrecognised mime, is
+  answered `unsupported_type`.
+
+- **`raw` is never sent on events.** Telethon objects have circular references. `get_media`
+  therefore answers from `chat_id` + `platform_message_id` alone, which means it re-fetches
+  the message from Telegram rather than reading a stored handle.
+
 ## Setup
 
 ```bash
