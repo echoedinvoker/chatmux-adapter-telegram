@@ -5,6 +5,7 @@ import sys
 
 from responder import Responder
 from auth import create_client, interactive_auth
+from connection import run_connection_supervisor
 from handlers import handle_get_contacts, handle_get_chats, handle_backfill, handle_send_message, handle_get_self
 from media import handle_get_media
 from dm_index import DmIndex
@@ -28,17 +29,19 @@ async def run_adapter():
         async def connect_background():
             nonlocal client, index
             try:
-                client = create_client(data_dir)
-                await client.connect()
-                if not await client.is_user_authorized():
-                    responder.notify("error", {
-                        "severity": "fatal",
-                        "message": "Not authorized. Run 'python main.py --auth' first.",
-                    })
+                # Retrying, and saying "reconnecting" while it retries, both
+                # belong to the supervisor now. Returning None means it stopped
+                # on purpose (not authorized) and has already said so.
+                client = await run_connection_supervisor(
+                    create_client=lambda: create_client(data_dir),
+                    notify=responder.notify,
+                    sleep=asyncio.sleep,
+                )
+                if client is None:
                     return
+
                 me = await client.get_me()
                 print(f"[telegram] connected as {me.first_name} (id={me.id})", file=sys.stderr)
-                responder.notify("status", {"state": "connected"})
 
                 index = DmIndex(data_dir)
 
