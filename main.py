@@ -5,7 +5,7 @@ import sys
 
 from responder import Responder
 from auth import create_client, interactive_auth
-from connection import run_connection_supervisor
+from connection import run_connection_lifecycle
 from handlers import handle_get_contacts, handle_get_chats, handle_backfill, handle_send_message, handle_get_self
 from media import handle_get_media
 from dm_index import DmIndex
@@ -21,37 +21,59 @@ async def run_adapter():
     client = None
     data_dir = None
     index = None
+    lifecycle_task = None
+
+    def report_if_the_watcher_died(task):
+        """Nothing awaits this task, so without this its death is invisible.
+
+        A watcher that dies quietly is the bug this adapter already had once:
+        the process stays up, the daemon keeps believing the last thing it was
+        told, and nobody finds out until someone notices a chat has gone quiet.
+        """
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            print(f"[telegram] connection watcher stopped: {exc}", file=sys.stderr)
+            responder.notify("status", {"state": "reconnecting"})
+            responder.notify("error", {
+                "severity": "fatal",
+                "message": f"Connection watcher stopped: {exc}",
+            })
 
     async def handle_initialize(params):
-        nonlocal client, data_dir
+        nonlocal client, data_dir, lifecycle_task
         data_dir = params.get("data_dir", "")
 
-        async def connect_background():
+        async def on_connected(connected_client):
             nonlocal client, index
+            client = connected_client
+
+            me = await client.get_me()
+            print(f"[telegram] connected as {me.first_name} (id={me.id})", file=sys.stderr)
+
+            index = DmIndex(data_dir)
+
+            from events import register_event_handlers
+            register_event_handlers(client, responder, index)
+
+        async def connect_background():
             try:
                 # Retrying, and saying "reconnecting" while it retries, both
                 # belong to the supervisor now. Returning None means it stopped
                 # on purpose (not authorized) and has already said so.
-                client = await run_connection_supervisor(
+                await run_connection_lifecycle(
                     create_client=lambda: create_client(data_dir),
                     notify=responder.notify,
                     sleep=asyncio.sleep,
+                    on_connected=on_connected,
                 )
-                if client is None:
-                    return
-
-                me = await client.get_me()
-                print(f"[telegram] connected as {me.first_name} (id={me.id})", file=sys.stderr)
-
-                index = DmIndex(data_dir)
-
-                from events import register_event_handlers
-                register_event_handlers(client, responder, index)
             except Exception as e:
                 print(f"[telegram] connection failed: {e}", file=sys.stderr)
                 responder.notify("error", {"severity": "fatal", "message": str(e)})
 
-        asyncio.create_task(connect_background())
+        lifecycle_task = asyncio.create_task(connect_background())
+        lifecycle_task.add_done_callback(report_if_the_watcher_died)
 
         return {
             "platform": "telegram",
@@ -64,6 +86,15 @@ async def run_adapter():
         }
 
     async def handle_shutdown(params):
+        # Stop the watcher first. Disconnecting while it is still polling would
+        # look exactly like an outage to it, and it would dutifully reconnect
+        # the session the daemon just asked us to close.
+        if lifecycle_task is not None and not lifecycle_task.done():
+            lifecycle_task.cancel()
+            try:
+                await lifecycle_task
+            except asyncio.CancelledError:
+                pass
         if client and client.is_connected():
             await client.disconnect()
         return {}

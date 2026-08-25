@@ -12,6 +12,14 @@ with a consumer such as [chat.nvim](https://github.com/echoedinvoker/chat.nvim).
 What works: messages, edits, retractions, backfill, sending, and media bytes for photos,
 videos, documents and static stickers (`get_media`, protocol v0.8).
 
+**The connection comes back on its own.** If it drops after the adapter is up — the usual
+cause is the host waking from suspend before the network does — the adapter says
+`reconnecting` at the moment it notices, retries with a backoff that grows from 5 seconds to
+5 minutes and never gives up, and says `connected` when it is back. Saying so is half the
+point: chatmux only fetches the messages missed during an outage after it has seen a
+non-`connected` state, so an adapter that reconnected quietly would come back with a hole in
+the history. Nothing has to be restarted by hand.
+
 The limits are worth stating plainly, because each one looks like a bug from the outside:
 
 - **Retracting a direct message only works for messages this adapter has indexed.**
@@ -28,6 +36,12 @@ The limits are worth stating plainly, because each one looks like a bug from the
   draw as garbage — worse than showing nothing. Only `image/webp`, `image/png` and
   `image/jpeg` stickers are fetched; anything else, including an unrecognised mime, is
   answered `unsupported_type`.
+
+- **A connection that is up but deaf is not detected.** Recovery is triggered by telethon
+  reporting that it has given up, which is what happens when the socket dies. If telethon's
+  update stream were to stop delivering while telethon still believed it was connected,
+  nothing here would notice. That failure has not been observed; it is listed because it is
+  the one shape this supervision does not cover.
 
 - **`raw` is never sent on events.** Telethon objects have circular references. `get_media`
   therefore answers from `chat_id` + `platform_message_id` alone, which means it re-fetches
